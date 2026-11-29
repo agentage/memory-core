@@ -1,18 +1,22 @@
-// Plumbing commit with compare-and-swap: read HEAD as expected parent, build the
-// tree in a throwaway index, commit-tree, advance refs/heads/main only if the
-// parent still matches. The per-store mutex serializes same-process writers; the
-// CAS + bounded retry covers cross-process races so a concurrent writer never
-// causes a lost update.
+// Plumbing commit with compare-and-swap: build the tree on the parent the change was
+// computed from, commit-tree, advance refs/heads/main only if that parent still
+// holds. The per-store mutex serializes same-process writers; across processes a
+// lost swap re-runs the whole read-modify step on the new head (onFreshHead), so a
+// concurrent writer never causes a lost update.
 
 import { randomUUID } from 'node:crypto';
 import { rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { StoreError } from '../../contract/errors.js';
 import type { WriteAuthor } from '../../contract/types.js';
 import type { GitRunner } from './git-run.js';
 
 const ZERO_OID = '0'.repeat(40);
 const MAX_CAS_RETRIES = 5;
+// Random pause up to this times 2^attempt: two processes never stay in lockstep.
+const CAS_BACKOFF_MS = 10;
 // A live update-ref holds the ref-lock for ms; older means a crashed writer.
 const STALE_LOCK_MS = 10_000;
 
@@ -60,25 +64,46 @@ const buildTree = async (
   }
 };
 
-export const commitChange = async (
+// The parent moved (or its lock was held) between the read and the swap.
+class LostSwap extends Error {}
+
+// One commit on top of the parent the change was computed from.
+export const commitOn = async (
   git: GitRunner,
   gitDir: string,
+  parent: string | null,
   change: TreeChange,
   message: string,
   ts: string,
   author?: { name: string; email: string }
 ): Promise<string> => {
+  const tree = await buildTree(git, parent, change);
+  const args = ['commit-tree', tree, '-m', message, ...(parent ? ['-p', parent] : [])];
+  const commit = (await git.run(args, { date: ts, author })).trim();
+  try {
+    await git.run(['update-ref', 'refs/heads/main', commit, parent ?? ZERO_OID]);
+    return commit;
+  } catch (err) {
+    await clearStaleLock(gitDir);
+    throw new LostSwap('refs/heads/main moved', { cause: err });
+  }
+};
+
+// Runs a read-modify-commit step on the current head; a lost swap re-runs it on the new one.
+export const onFreshHead = async <T>(
+  git: GitRunner,
+  step: (parent: string | null) => Promise<T>
+): Promise<T> => {
   for (let attempt = 0; ; attempt++) {
-    const parent = await git.readVersion();
-    const tree = await buildTree(git, parent, change);
-    const args = ['commit-tree', tree, '-m', message, ...(parent ? ['-p', parent] : [])];
-    const commit = (await git.run(args, { date: ts, author })).trim();
     try {
-      await git.run(['update-ref', 'refs/heads/main', commit, parent ?? ZERO_OID]);
-      return commit;
+      return await step(await git.readVersion());
     } catch (err) {
-      if (attempt >= MAX_CAS_RETRIES) throw err;
-      await clearStaleLock(gitDir);
+      if (!(err instanceof LostSwap)) throw err;
+      if (attempt >= MAX_CAS_RETRIES)
+        throw new StoreError('unavailable', 'git store unavailable: update-ref', {
+          cause: err.cause,
+        });
+      await sleep(Math.random() * CAS_BACKOFF_MS * 2 ** attempt);
     }
   }
 };
