@@ -14,9 +14,12 @@ import type { WriteAuthor } from '../../contract/types.js';
 import type { GitRunner } from './git-run.js';
 
 const ZERO_OID = '0'.repeat(40);
-const MAX_CAS_RETRIES = 5;
-// Random pause up to this times 2^attempt: two processes never stay in lockstep.
+// A write gives up after this long or this many tries; a busy branch then answers unavailable.
+export const CAS_BUDGET_MS = 2000;
+export const CAS_MAX_TRIES = 20;
+// Pause before try n: half to all of min(10 * 2^n, 200) ms, so two processes never stay in lockstep.
 const CAS_BACKOFF_MS = 10;
+const CAS_MAX_PAUSE_MS = 200;
 // A live update-ref holds the ref-lock for ms; older means a crashed writer.
 const STALE_LOCK_MS = 10_000;
 
@@ -67,6 +70,19 @@ const buildTree = async (
 // The parent moved (or its lock was held) between the read and the swap.
 class LostSwap extends Error {}
 
+// git update-ref: "is at X but expected Y" and "Unable to create main.lock" both carry this text.
+const isLostSwap = (err: unknown): boolean =>
+  err instanceof Error && err.message.includes('cannot lock ref');
+
+const swapFailed = async (git: GitRunner, gitDir: string, commit: string, err: unknown) => {
+  if (!isLostSwap(err))
+    throw new StoreError('unavailable', 'git store unavailable: update-ref', { cause: err });
+  // The swap landed though git reported a failure: success, never applied twice.
+  if ((await git.readVersion()) === commit) return commit;
+  await clearStaleLock(gitDir);
+  throw new LostSwap('refs/heads/main moved', { cause: err });
+};
+
 // One commit on top of the parent the change was computed from.
 export const commitOn = async (
   git: GitRunner,
@@ -84,26 +100,29 @@ export const commitOn = async (
     await git.run(['update-ref', 'refs/heads/main', commit, parent ?? ZERO_OID]);
     return commit;
   } catch (err) {
-    await clearStaleLock(gitDir);
-    throw new LostSwap('refs/heads/main moved', { cause: err });
+    return swapFailed(git, gitDir, commit, err);
   }
 };
+
+const pause = (attempt: number) =>
+  sleep(Math.min(CAS_BACKOFF_MS * 2 ** attempt, CAS_MAX_PAUSE_MS) * (0.5 + Math.random() / 2));
 
 // Runs a read-modify-commit step on the current head; a lost swap re-runs it on the new one.
 export const onFreshHead = async <T>(
   git: GitRunner,
-  step: (parent: string | null) => Promise<T>
+  step: (parent: string | null) => Promise<T>,
+  beforeRetry: () => Promise<unknown> = async () => undefined
 ): Promise<T> => {
-  for (let attempt = 0; ; attempt++) {
+  const until = Date.now() + CAS_BUDGET_MS;
+  for (let attempt = 1; ; attempt++) {
     try {
       return await step(await git.readVersion());
     } catch (err) {
       if (!(err instanceof LostSwap)) throw err;
-      if (attempt >= MAX_CAS_RETRIES)
-        throw new StoreError('unavailable', 'git store unavailable: update-ref', {
-          cause: err.cause,
-        });
-      await sleep(Math.random() * CAS_BACKOFF_MS * 2 ** attempt);
+      if (attempt >= CAS_MAX_TRIES || Date.now() >= until)
+        throw new StoreError('unavailable', 'git store busy: update-ref', { cause: err.cause });
+      await pause(attempt);
+      await beforeRetry();
     }
   }
 };

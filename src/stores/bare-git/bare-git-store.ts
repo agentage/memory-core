@@ -183,10 +183,14 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
       await detectDrift();
       const { path, frontmatter = {}, body } = input;
       return locked(() =>
-        onFreshHead(git, async (parent) => {
-          const existing = await readAt(parent, path);
-          return persist(parent, path, frontmatter, body, 'write', existing, author);
-        })
+        onFreshHead(
+          git,
+          async (parent) => {
+            const existing = await readAt(parent, path);
+            return persist(parent, path, frontmatter, body, 'write', existing, author);
+          },
+          detectDrift
+        )
       );
     },
 
@@ -194,12 +198,16 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
       assertSafePath(input.path);
       await detectDrift();
       return locked(() =>
-        onFreshHead(git, async (parent) => {
-          const raw = await readAt(parent, input.path);
-          if (raw === undefined) return null;
-          const next = applyEdit(parseDoc(raw), input);
-          return persist(parent, input.path, next.frontmatter, next.body, 'edit', raw, author);
-        })
+        onFreshHead(
+          git,
+          async (parent) => {
+            const raw = await readAt(parent, input.path);
+            if (raw === undefined) return null;
+            const next = applyEdit(parseDoc(raw), input);
+            return persist(parent, input.path, next.frontmatter, next.body, 'edit', raw, author);
+          },
+          detectDrift
+        )
       );
     },
 
@@ -230,7 +238,7 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
     async delete(path: string): Promise<boolean> {
       if (!safePath(path) || !git.repoExists()) return false;
       await detectDrift();
-      return locked(() => onFreshHead(git, (parent) => removeOn(parent, path)));
+      return locked(() => onFreshHead(git, (parent) => removeOn(parent, path), detectDrift));
     },
 
     async list(query: ListQuery): Promise<ListResult> {
