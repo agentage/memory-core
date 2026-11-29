@@ -25,7 +25,7 @@ import type {
 } from '../../contract/types.js';
 import type { StoreEvent, StoreObserver, VaultStore } from '../../contract/vault-store.js';
 import { readAuthors } from './authors-view.js';
-import { commitChange, gitAuthorOf } from './commit.js';
+import { commitOn, gitAuthorOf, onFreshHead } from './commit.js';
 import { createGitRunner } from './git-run.js';
 import { buildSnapshot, driftChanges, patchSnapshot, type Snapshot } from './snapshot.js';
 import { computeVaultStats } from './stats-view.js';
@@ -102,7 +102,12 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
     return snap;
   };
 
+  // The snapshot follows our commit only when it was at its parent; else it rebuilds lazily.
+  const advanceSnap = (parent: string | null, rev: string): Snapshot | null =>
+    snap && snap.version === parent ? Object.assign(snap, { version: rev }) : null;
+
   const persist = async (
+    parent: string | null,
     path: string,
     frontmatter: Record<string, unknown>,
     body: string,
@@ -115,22 +120,16 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
     assertNoRestricted(`${frontmatterText(frontmatter)}\n${body}`);
     if (existingRaw === content) {
       // No-op: already in the desired state - current version, no commit, no event.
-      const v = (await git.readVersion())!;
-      return { path, rev: v, updated: snap?.mtimes.get(path) ?? now() };
+      return { path, rev: parent!, updated: snap?.mtimes.get(path) ?? now() };
     }
     await git.ensureRepo();
     const ts = now();
     const blob = (await git.run(['hash-object', '-w', '--stdin'], { input: content })).trim();
-    const rev = await commitChange(
-      git,
-      repoDir,
-      { path, blobSha: blob },
-      `${type}: ${path}`,
-      ts,
-      gitAuthorOf(author)
-    );
+    const message = `${type}: ${path}`;
+    const change = { path, blobSha: blob };
+    const rev = await commitOn(git, repoDir, parent, change, message, ts, gitAuthorOf(author));
+    snap = advanceSnap(parent, rev);
     if (snap) {
-      snap.version = rev;
       snap.paths.add(path);
       snap.mtimes.set(path, ts);
     }
@@ -138,8 +137,23 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
     return { path, rev, updated: ts };
   };
 
-  const readRaw = async (path: string): Promise<string | undefined> =>
-    (await git.batchRead('HEAD', [path])).get(path);
+  const removeOn = async (parent: string | null, path: string): Promise<boolean> => {
+    if ((await readAt(parent, path)) === undefined) return false;
+    const ts = now();
+    const rev = await commitOn(git, repoDir, parent, { path, remove: true }, `delete: ${path}`, ts);
+    snap = advanceSnap(parent, rev);
+    snap?.paths.delete(path);
+    snap?.mtimes.delete(path);
+    emit({ type: 'delete', paths: [path], version: rev, at: ts });
+    return true;
+  };
+
+  const readRaw = async (path: string, ref = 'HEAD'): Promise<string | undefined> =>
+    (await git.batchRead(ref, [path])).get(path);
+
+  // The note as it is at parent: the base every change is computed from and committed on.
+  const readAt = async (parent: string | null, path: string) =>
+    parent ? readRaw(path, parent) : undefined;
 
   // The one read shape; read and readMany differ only in how many docs one
   // `cat-file --batch` carried.
@@ -167,21 +181,34 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
     async write(input: WriteInput, author?: WriteAuthor): Promise<WriteResult> {
       assertSafePath(input.path);
       await detectDrift();
-      return locked(async () => {
-        const existing = git.repoExists() ? await readRaw(input.path) : undefined;
-        return persist(input.path, input.frontmatter ?? {}, input.body, 'write', existing, author);
-      });
+      const { path, frontmatter = {}, body } = input;
+      return locked(() =>
+        onFreshHead(
+          git,
+          async (parent) => {
+            const existing = await readAt(parent, path);
+            return persist(parent, path, frontmatter, body, 'write', existing, author);
+          },
+          detectDrift
+        )
+      );
     },
 
     async edit(input: EditInput, author?: WriteAuthor): Promise<WriteResult | null> {
       assertSafePath(input.path);
       await detectDrift();
-      return locked(async () => {
-        const raw = git.repoExists() ? await readRaw(input.path) : undefined;
-        if (raw === undefined) return null;
-        const next = applyEdit(parseDoc(raw), input);
-        return persist(input.path, next.frontmatter, next.body, 'edit', raw, author);
-      });
+      return locked(() =>
+        onFreshHead(
+          git,
+          async (parent) => {
+            const raw = await readAt(parent, input.path);
+            if (raw === undefined) return null;
+            const next = applyEdit(parseDoc(raw), input);
+            return persist(parent, input.path, next.frontmatter, next.body, 'edit', raw, author);
+          },
+          detectDrift
+        )
+      );
     },
 
     async read(path: string, opts?: { clamp?: boolean }): Promise<MemoryView | null> {
@@ -211,18 +238,7 @@ export const createBareGitStore = (repoDir: string, opts: BareGitStoreOptions = 
     async delete(path: string): Promise<boolean> {
       if (!safePath(path) || !git.repoExists()) return false;
       await detectDrift();
-      return locked(async () => {
-        if ((await readRaw(path)) === undefined) return false;
-        const ts = now();
-        const rev = await commitChange(git, repoDir, { path, remove: true }, `delete: ${path}`, ts);
-        if (snap) {
-          snap.version = rev;
-          snap.paths.delete(path);
-          snap.mtimes.delete(path);
-        }
-        emit({ type: 'delete', paths: [path], version: rev, at: ts });
-        return true;
-      });
+      return locked(() => onFreshHead(git, (parent) => removeOn(parent, path), detectDrift));
     },
 
     async list(query: ListQuery): Promise<ListResult> {
