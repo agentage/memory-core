@@ -22,8 +22,7 @@ silently lost.
 
 Use it when you are building the thing that talks to a memory rather than using one:
 
-- an **MCP server** - [`@agentage/server-memory`](https://github.com/agentage/server-memory) is
-  exactly this engine behind the frozen 6 `memory__*` tools
+- an **MCP server** - the agentage memory extension serves this engine as its six `memory_*` tools
 - an **agent or app** that needs durable, greppable notes instead of a vector blob
 - a **multi-tenant service** - the container and router layers add per-user vault isolation
 
@@ -402,8 +401,6 @@ privately via GitHub Security Advisories, never a public issue.
 ## Links
 
 - [agentage.io](https://agentage.io) - the product this engine powers
-- [`@agentage/server-memory`](https://www.npmjs.com/package/@agentage/server-memory) - the stdio MCP
-  server built on it ([source](https://github.com/agentage/server-memory))
 - [github.com/agentage/memory-core](https://github.com/agentage/memory-core) - source, issues,
   releases
 
