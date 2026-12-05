@@ -1,7 +1,7 @@
 {
   "name": "@agentage/memory-core",
   "version": "1.6.1",
-  "description": "Markdown memory engine for AI agents: read, write, search and version notes in a git-backed vault. One storage-agnostic contract, a bare-git store, a multi-vault container and an @vault/path router - the local engine behind agentage Memory and @agentage/server-memory.",
+  "description": "Markdown memory engine for AI agents: read, write, search and version notes in a git-backed vault. One storage-agnostic contract, a bare-git store, a multi-vault container and an @vault/path router - the engine behind agentage Memory.",
   "keywords": [
     "memory",
     "agent-memory",

@@ -7,8 +7,8 @@ This repo grew up as **`store-core`** and was renamed to `memory-core`; it publi
 different `0.5.x` engine - no upgrade path, different API. That old engine repo is archived as
 `agentage/archive_memory-core`; do not port code from it.
 
-Consumers: `@agentage/server-memory` (stdio MCP) and the memory service (`agentage/memory`, now in `~/projects/agentage-old/memory`) and `agentage/extension-memory`. A
-contract change here is a fan-out - rebuild and check both.
+Consumer: the memory extension of agentage (its six `memory_*` tools). A contract change here is a
+fan-out - rebuild and check it.
 
 ## Architecture
 
