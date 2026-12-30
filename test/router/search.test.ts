@@ -4,7 +4,7 @@
 // must be re-pageable - a cursor taken mid-page continues exactly where the page
 // stopped, with nothing duplicated, skipped, or reordered.
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_SEARCH_LIMIT,

@@ -2,7 +2,7 @@
 // pinned by oracle: identity (same key = same object), a hard count bound, and
 // dispose firing exactly once for anything that leaves the cache.
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { ObjectCache } from '../../src/cache/object-cache.js';
 
