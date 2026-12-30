@@ -5,7 +5,7 @@
 // cannot patch faithfully (a non-fast-forward move), it must rebuild, and the
 // only way to tell the two apart is the spawn count.
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

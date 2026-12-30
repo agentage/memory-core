@@ -4,7 +4,7 @@
 // against the memory store and the bare-git store and demands identical
 // observable behavior - the conformance kit's guarantee, machine-generated.
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, normalize, sep } from 'node:path';
